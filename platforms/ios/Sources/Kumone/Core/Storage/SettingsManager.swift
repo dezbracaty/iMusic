@@ -238,6 +238,9 @@ final class SettingsManager: ObservableObject {
         static let homeRecommendationMode = "settings.homeRecommendationMode"
         static let homeRecommendationPlatform = "settings.homeRecommendationPlatform"
         static let sourcePlatformFallback = "settings.sourcePlatformFallback"
+        #if os(iOS)
+        static let stereoSpatialization = "settings.allowStereoSpatialization"
+        #endif
     }
 
     @Published var audioQuality: AudioQuality {
@@ -312,8 +315,17 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(enableSourcePlatformFallback, forKey: Keys.sourcePlatformFallback) }
     }
 
+#if os(iOS)
+    @Published var allowStereoSpatialization: Bool {
+        didSet { UserDefaults.standard.set(allowStereoSpatialization, forKey: Keys.stereoSpatialization) }
+    }
+#endif
+
     private init() {
         let defaults = UserDefaults.standard
+#if os(iOS)
+        allowStereoSpatialization = defaults.bool(forKey: Keys.stereoSpatialization)
+#endif
         defaults.removeObject(forKey: "settings.nowPlayingMode")
         defaults.removeObject(forKey: "settings.lyricsDisplayStyle")
         if !defaults.bool(forKey: "migration.removedBilibiliFeature.v1") {

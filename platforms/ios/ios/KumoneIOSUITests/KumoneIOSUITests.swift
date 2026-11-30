@@ -338,6 +338,40 @@ final class KumoneIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testStereoSpatializationPreferencePersists() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-imusic-ui-testing"]
+        app.launch()
+
+        func openPreference() -> XCUIElement {
+            let library = app.tabBars.buttons["资料库"]
+            XCTAssertTrue(library.waitForExistence(timeout: 15))
+            library.tap()
+            app.buttons["更多资料库选项"].tap()
+            app.buttons["设置"].tap()
+
+            let preference = app.switches["allowStereoSpatialization"]
+            for _ in 0..<3 where !preference.isHittable { app.swipeUp() }
+            XCTAssertTrue(preference.isHittable)
+            return preference
+        }
+
+        let preference = openPreference()
+        let initial = preference.value as? String
+        XCTAssertTrue(initial == "0" || initial == "1")
+        let changed = initial == "1" ? "0" : "1"
+        preference.tap()
+        XCTAssertEqual(preference.value as? String, changed)
+
+        app.terminate()
+        app.launch()
+        let restored = openPreference()
+        XCTAssertEqual(restored.value as? String, changed)
+        restored.tap()
+        XCTAssertEqual(restored.value as? String, initial)
+    }
+
+    @MainActor
     func testAccountSyncShowsOnlySelectedChannel() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-imusic-ui-testing"]

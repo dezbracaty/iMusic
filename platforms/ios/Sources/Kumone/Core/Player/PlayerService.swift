@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 import OSLog
 
@@ -421,6 +422,11 @@ final class PlayerService: ObservableObject {
     private var consecutiveFailures = 0
 #if os(iOS)
     private var audioSessionActive = false
+    @Published private(set) var spatialAudioRouteStatus = SpatialAudioRouteStatus.unknown
+    private var spatializationObservation: AnyCancellable?
+    private var itemSpatialization: PlaybackSpatialization?
+    private var playbackStartAttempt = 0
+    private var playbackStartDiagnostics: PlaybackStartDiagnostics?
     private var listeningPlayback: ListeningPlayback?
     private var listeningSession: ListeningSyncSession?
     private var listeningSourceID = 0
@@ -489,13 +495,29 @@ final class PlayerService: ObservableObject {
             object: AVAudioSession.sharedInstance(), queue: .main
         ) { [weak self] note in
             MainActor.assumeIsolated {
-                guard let self,
-                      let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                guard let self else { return }
+                self.updateSpatialAudioRouteStatus()
+                guard let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
                       reason == .oldDeviceUnavailable, self.isPlaying else { return }
                 self.pause()
             }
         }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification,
+            object: AVAudioSession.sharedInstance(), queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateSpatialAudioRouteStatus()
+            }
+        }
+        updateSpatialAudioRouteStatus()
+        spatializationObservation = SettingsManager.shared.$allowStereoSpatialization
+            .removeDuplicates()
+            .sink { [weak self] allowStereo in
+                guard let self, let item = self.engine.currentItem else { return }
+                self.itemSpatialization?.apply(to: item, allowStereo: allowStereo)
+            }
         #endif
 
         installTimeObserver()
@@ -505,6 +527,9 @@ final class PlayerService: ObservableObject {
             Task { @MainActor in
                 self?.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
 #if os(iOS)
+                if self?.playbackStartDiagnostics?.observe(player) == true {
+                    self?.playbackStartDiagnostics = nil
+                }
                 self?.sampleListeningPlayback()
 #endif
             }
@@ -722,6 +747,9 @@ final class PlayerService: ObservableObject {
     /// Keep the selected track and elapsed position available for retry.
     private func settlePlaybackAsPaused(preservingCurrentItemForRetry: Bool = false) {
 #if os(iOS)
+        playbackStartDiagnostics = nil
+#endif
+#if os(iOS)
         sampleListeningPlayback(stopping: true)
 #endif
         engine.pause()
@@ -765,6 +793,7 @@ final class PlayerService: ObservableObject {
         switch type {
         case .began:
             audioSessionActive = false
+            playbackStartDiagnostics = nil
             wasPlayingBeforeInterruption = isPlaying
             if isPlaying {
                 // The system already silenced us; sync our state and UI.
@@ -801,11 +830,29 @@ final class PlayerService: ObservableObject {
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
             audioSessionActive = true
+            updateSpatialAudioRouteStatus()
             return true
         } catch {
             logger.error("Failed to activate audio session: \(String(describing: error), privacy: .private)")
             return false
         }
+    }
+
+    private func updateSpatialAudioRouteStatus() {
+        let status = SpatialAudioRouteStatus(outputs: AVAudioSession.sharedInstance().currentRoute.outputs)
+        if spatialAudioRouteStatus != status {
+            spatialAudioRouteStatus = status
+        }
+    }
+
+    private func beginPlaybackStartDiagnostics() {
+        playbackStartAttempt += 1
+        playbackStartDiagnostics = PlaybackStartDiagnostics(attempt: playbackStartAttempt)
+    }
+
+    private func notePlayerPlayRequest() {
+        guard let item = engine.currentItem else { return }
+        playbackStartDiagnostics?.playRequested(item: item)
     }
 
     private func deactivateAudioSession() {
@@ -896,6 +943,7 @@ final class PlayerService: ObservableObject {
         #endif
         if isPlaying {
 #if os(iOS)
+            playbackStartDiagnostics = nil
             sampleListeningPlayback(stopping: true)
 #endif
             engine.pause()
@@ -913,11 +961,14 @@ final class PlayerService: ObservableObject {
             return
         } else {
 #if os(iOS)
+            beginPlaybackStartDiagnostics()
+            playbackStartDiagnostics?.sourceReady(.retainedItem)
             guard activateAudioSession() else {
                 ToastCenter.shared.show("无法启用音频会话，请稍后重试")
                 settlePlaybackAsPaused(preservingCurrentItemForRetry: true)
                 return
             }
+            notePlayerPlayRequest()
 #endif
             engine.play()
             engine.rate = playbackRate
@@ -928,6 +979,7 @@ final class PlayerService: ObservableObject {
 
     func pause() {
 #if os(iOS)
+        playbackStartDiagnostics = nil
         sampleListeningPlayback(stopping: true)
 #endif
         if sourceResolutionTask != nil {
@@ -1146,6 +1198,7 @@ final class PlayerService: ObservableObject {
             settlePlaybackAsPaused(preservingCurrentItemForRetry: true)
             return false
         }
+        notePlayerPlayRequest()
 #endif
         engine.play()
         engine.rate = playbackRate
@@ -1467,6 +1520,9 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track, indexUnchanged: Bool = false,
                               resumeAt: TimeInterval? = nil) {
+#if os(iOS)
+        beginPlaybackStartDiagnostics()
+#endif
         let track = track.normalizedForLXPlayback()
 #if os(iOS)
         if resumeAt == nil || currentTrack?.playbackKey != track.playbackKey {
@@ -1538,6 +1594,7 @@ final class PlayerService: ObservableObject {
 
         #if os(iOS)
         if IOSUITestMode.hasPlayerFixture, [27_000_001, 27_000_004].contains(track.id) {
+            playbackStartDiagnostics = nil
             isPlaying = false
             isResolvingSource = false
             lyrics = Self.uiFixtureLyrics(for: track)
@@ -1684,6 +1741,7 @@ final class PlayerService: ObservableObject {
 
         consecutiveFailures = 0
 #if os(iOS)
+        playbackStartDiagnostics?.sourceReady(url.isFileURL ? .local : .network)
         servedQuality = servedByLXQuality
         requestedQuality = resolvedRequestQuality
         NowPlayingManager.shared.updateResolvedQuality(servedQuality, for: track)
@@ -1706,9 +1764,16 @@ final class PlayerService: ObservableObject {
         let asset = AVURLAsset(url: url)
         #endif
         let assetTrack = await loadAudioTrack(from: asset, timeout: 2)
-        guard generation == resolveGeneration else { return }
+        guard !Task.isCancelled, generation == resolveGeneration else { return }
 
         let item = AVPlayerItem(asset: asset)
+#if os(iOS)
+        let spatialization = PlaybackSpatialization(item: item)
+        if SettingsManager.shared.allowStereoSpatialization {
+            spatialization.apply(to: item, allowStereo: true)
+        }
+        itemSpatialization = spatialization
+#endif
         if let assetTrack, let mix = AudioSpectrum.shared.makeAudioMix(for: assetTrack) {
             item.audioMix = mix
         } else {
@@ -1782,6 +1847,7 @@ final class PlayerService: ObservableObject {
                 settlePlaybackAsPaused(preservingCurrentItemForRetry: true)
                 return
             }
+            notePlayerPlayRequest()
 #endif
             engine.play()
             engine.rate = playbackRate

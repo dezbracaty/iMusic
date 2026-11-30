@@ -6,6 +6,78 @@ import Testing
 
 @MainActor
 struct OfflineDownloadTests {
+    @Test("A stream keeps the item format preference when the HLS audio rendition changes")
+    func spatializationAcrossHLSAudioRenditions() async throws {
+        let main = """
+        #EXTM3U
+        #EXT-X-VERSION:4
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2",URI="english.m3u8"
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="French",LANGUAGE="fr",DEFAULT=NO,AUTOSELECT=YES,CHANNELS="2",URI="french.m3u8"
+        #EXT-X-STREAM-INF:BANDWIDTH=80000,CODECS="mp4a.40.2",AUDIO="audio"
+        english.m3u8
+
+        """
+        func playlist(segment: String) -> Data {
+            Data("""
+            #EXTM3U
+            #EXT-X-VERSION:4
+            #EXT-X-TARGETDURATION:3
+            #EXT-X-PLAYLIST-TYPE:VOD
+            #EXTINF:2.067,
+            \(segment)
+            #EXT-X-ENDLIST
+
+            """.utf8)
+        }
+
+        // Packed audio starts with a timed ID3 PRIV frame containing the
+        // first sample's MPEG timestamp. The ADTS payload comes from tone-128.m4a.
+        let packedTimestamp = Data("com.apple.streaming.transportStreamTimestamp".utf8)
+            + Data(repeating: 0, count: 9)
+        let frame = Data("PRIV".utf8) + Data([0, 0, 0, UInt8(packedTimestamp.count), 0, 0])
+            + packedTimestamp
+        let audio = Data("ID3".utf8) + Data([4, 0, 0, 0, 0, 0, UInt8(frame.count)])
+            + frame + (try Self.fixture("tone-hls", "aac"))
+        let mimeType = "application/vnd.apple.mpegurl"
+        let server = try await LocalAudioServer([
+            "/main.m3u8": Array(repeating: Reply(attachment: false, contentType: mimeType, audio: Data(main.utf8)), count: 8),
+            "/english.m3u8": Array(repeating: Reply(attachment: false, contentType: mimeType, audio: playlist(segment: "english.aac")), count: 8),
+            "/french.m3u8": Array(repeating: Reply(attachment: false, contentType: mimeType, audio: playlist(segment: "french.aac")), count: 8),
+            "/english.aac": Array(repeating: Reply(attachment: false, contentType: "audio/aac", audio: audio), count: 8),
+            "/french.aac": Array(repeating: Reply(attachment: false, contentType: "audio/aac", audio: audio), count: 8),
+        ])
+        defer { server.stop() }
+
+        let asset = AVURLAsset(url: server.url("/main.m3u8"))
+        let item = AVPlayerItem(asset: asset)
+        let defaults = item.allowedAudioSpatializationFormats
+        let spatialization = PlaybackSpatialization(item: item)
+        spatialization.apply(to: item, allowStereo: true)
+
+        let player = AVPlayer(playerItem: item)
+        defer { player.pause() }
+        player.play()
+        let deadline = ContinuousClock.now + .seconds(8)
+        while player.currentTime().seconds < 0.1 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(item.status == .readyToPlay)
+        #expect(player.currentTime().seconds >= 0.1)
+
+        let group = try #require(try await asset.loadMediaSelectionGroup(for: .audible))
+        let alternate = try #require(group.options.first { $0.extendedLanguageTag == "fr" })
+        item.select(alternate, in: group)
+        let alternateDeadline = ContinuousClock.now + .seconds(5)
+        while !server.requestedPaths.contains("/french.aac") && ContinuousClock.now < alternateDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(server.requestedPaths.contains("/french.aac"))
+        #expect(item.currentMediaSelection.selectedMediaOption(in: group) == alternate)
+        #expect(item.allowedAudioSpatializationFormats == defaults.union(.monoAndStereo))
+        spatialization.apply(to: item, allowStereo: false)
+        #expect(item.allowedAudioSpatializationFormats == defaults)
+    }
+
     @Test("A failed LX download retries once, then plays from disk after reopening and deletes")
     func retryPlayAndDelete() async throws {
         let audio = try Self.fixture("tone-128", "m4a")
