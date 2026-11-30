@@ -78,7 +78,7 @@ xcodegen generate
 xcodebuild -project KumoneIOS.xcodeproj -scheme KumoneIOS -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
 ```
 
-2.1-dev 的系统版本为 `2.1.0`，本地默认构建号为 `216`，未签名 IPA 名为 `imusic_ios_2.1-dev.ipa`。
+2.1-dev 的系统版本为 `2.1.0`，本地默认构建号为 `217`，未签名 IPA 名为 `imusic_ios_2.1-dev.ipa`。
 
 最低部署版本为 iOS 27，适配目标为常规 iPhone 尺寸；当前不提供折叠屏专属布局。
 

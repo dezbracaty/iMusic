@@ -5,6 +5,7 @@ struct SettingsView: View {
 #if os(iOS)
     @StateObject private var lxStore = LXSourceStore.shared
     @StateObject private var updateLog = IOSUpdateLogStore.shared
+    @State private var spatialAudioRouteStatus = SpatialAudioRouteStatus.unknown
 #endif
     @State private var cacheSize = "计算中…"
     @State private var showEqualizer = false
@@ -55,6 +56,15 @@ struct SettingsView: View {
 
             SettingsDisclosureSection("播放设置", isExpanded: sectionBinding("playback")) {
 #if os(iOS)
+                Toggle("允许立体声空间化", isOn: $settings.allowStereoSpatialization)
+                    .accessibilityIdentifier("allowStereoSpatialization")
+                Text("关闭时沿用系统默认。开启后由 iOS 根据音轨和当前输出决定是否进行空间化。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LabeledContent("当前输出的空间化能力", value: spatialAudioRouteStatusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("spatialAudioRouteStatus")
                 Toggle("播放失败时切换平台", isOn: $settings.enableSourcePlatformFallback)
                 Text(settings.enableSourcePlatformFallback
                      ? "当前平台无法播放时，允许音源尝试其他平台的同名歌曲。"
@@ -173,6 +183,9 @@ struct SettingsView: View {
         .frame(width: 440, height: 520)
 #endif
         .task { updateCacheSize() }
+#if os(iOS)
+        .onReceive(PlayerService.shared.$spatialAudioRouteStatus) { spatialAudioRouteStatus = $0 }
+#endif
         .sheet(isPresented: $showEqualizer) {
             EqualizerView()
         }
@@ -190,6 +203,14 @@ struct SettingsView: View {
     }
 
 #if os(iOS)
+    private var spatialAudioRouteStatusText: String {
+        switch spatialAudioRouteStatus {
+        case .unknown: return "暂未检测到"
+        case .enabled: return "系统报告可用"
+        case .notEnabled: return "系统未报告可用"
+        }
+    }
+
     private var sourceManagerRow: some View {
         Button {
             showSourceManager = true
