@@ -360,14 +360,16 @@ final class KumoneIOSUITests: XCTestCase {
         let initial = preference.value as? String
         XCTAssertTrue(initial == "0" || initial == "1")
         let changed = initial == "1" ? "0" : "1"
-        preference.tap()
+        // SwiftUI exposes the whole labeled row as a switch. Tap its control.
+        let switchPosition = CGVector(dx: 0.92, dy: 0.5)
+        preference.coordinate(withNormalizedOffset: switchPosition).tap()
         XCTAssertEqual(preference.value as? String, changed)
 
         app.terminate()
         app.launch()
         let restored = openPreference()
         XCTAssertEqual(restored.value as? String, changed)
-        restored.tap()
+        restored.coordinate(withNormalizedOffset: switchPosition).tap()
         XCTAssertEqual(restored.value as? String, initial)
     }
 
