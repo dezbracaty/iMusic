@@ -4,6 +4,23 @@ import XCTest
 
 @MainActor
 final class PlaybackSpatializationTests: XCTestCase {
+    func testPreferencePersistsBothValuesInAppDefaults() {
+        let settings = SettingsManager.shared
+        let defaults = UserDefaults.standard
+        let key = "settings.allowStereoSpatialization"
+        let initialValue = settings.allowStereoSpatialization
+        let initialStoredValue = defaults.object(forKey: key)
+        defer {
+            settings.allowStereoSpatialization = initialValue
+            defaults.set(initialStoredValue, forKey: key)
+        }
+
+        settings.allowStereoSpatialization = true
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, true)
+        settings.allowStereoSpatialization = false
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, false)
+    }
+
     func testOptInAndOptOutPreserveEachItemsOriginalPolicy() throws {
         let localURL = try XCTUnwrap(Bundle.module.url(
             forResource: "tone-128", withExtension: "m4a", subdirectory: "AudioFixtures"
